@@ -4,13 +4,15 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/product.dart';
+import '../widgets/market_page.dart';
 import '../widgets/product_image.dart';
 
 // Le même formulaire sert à ajouter un produit ou à modifier un produit existant.
 class AddProduct extends StatefulWidget {
-  const AddProduct({super.key, this.product});
+  const AddProduct({super.key, this.product, this.navigation});
 
   final Product? product;
+  final MarketNavigation? navigation;
 
   @override
   State<AddProduct> createState() => _AddProductState();
@@ -27,6 +29,7 @@ class _AddProductState extends State<AddProduct> {
   late bool _isAvailable;
   late String _imagePath;
   Uint8List? _imageBytes;
+
   bool _isPickingPhoto = false;
   String? _error;
 
@@ -182,32 +185,43 @@ class _AddProductState extends State<AddProduct> {
     final categories = {..._categories, ?widget.product?.category};
     final theme = Theme.of(context);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          widget.product == null ? 'Ajouter un produit' : 'Modifier le produit',
-        ),
-      ),
-      body: SafeArea(
+    // Le cadre commun garde la navigation disponible pendant la saisie.
+    return MarketPage(
+      title: widget.product == null
+          ? 'Ajouter un produit'
+          : 'Modifier le produit',
+      navigation: widget.navigation,
+      content: Center(
         // Le formulaire reste centré et ne s'étale pas sur les grands écrans.
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 600),
-            // La liste défile quand le clavier réduit l'espace disponible.
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                // Une carte blanche regroupe les champs dans le formulaire centré.
-                Card(
-                  margin: EdgeInsets.zero,
-                  color: theme.colorScheme.surface,
-                  elevation: 1,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 920),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            // Une carte blanche regroupe les champs dans le formulaire centré.
+            child: Card(
+              margin: EdgeInsets.zero,
+              color: theme.colorScheme.surface,
+              elevation: 1,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: LayoutBuilder(
+                  builder: (context, bounds) {
+                    // L’aperçu montre la photo qui sera affichée après l’enregistrement.
+                    final photo = Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Photo (facultative)',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 8),
+                        _buildPhoto(),
+                      ],
+                    );
+                    final fields = Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         // Chaque champ est relié au contrôleur qui fournit sa valeur.
@@ -273,14 +287,6 @@ class _AddProductState extends State<AddProduct> {
                           onChanged: (value) =>
                               setState(() => _isAvailable = value ?? false),
                         ),
-                        // L'aperçu montre la photo qui sera affichée après l'enregistrement.
-                        const SizedBox(height: 8),
-                        Text(
-                          'Photo (facultative)',
-                          style: theme.textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 8),
-                        _buildPhoto(),
                         if (_error != null)
                           Text(
                             _error!,
@@ -300,10 +306,26 @@ class _AddProductState extends State<AddProduct> {
                           child: const Text('Annuler'),
                         ),
                       ],
-                    ),
-                  ),
+                    );
+                    // La photo reste à gauche sur grand écran et au-dessus sur mobile.
+                    if (bounds.maxWidth >= 620) {
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: photo),
+                          const SizedBox(width: 24),
+                          Expanded(child: fields),
+                        ],
+                      );
+                    }
+
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [photo, const SizedBox(height: 16), fields],
+                    );
+                  },
                 ),
-              ],
+              ),
             ),
           ),
         ),

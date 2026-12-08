@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/product.dart';
-import '../widgets/market_sidebar.dart';
+import '../widgets/market_page.dart';
 import '../widgets/product_image.dart';
 import 'add_product.dart';
 
@@ -49,11 +49,13 @@ class ProductDetails extends StatefulWidget {
   const ProductDetails({
     super.key,
     required this.product,
+    this.navigation,
     this.isFavorite = false,
     this.onFavoriteChanged,
   });
 
   final Product product;
+  final MarketNavigation? navigation;
   final bool isFavorite;
   final ValueChanged<bool>? onFavoriteChanged;
 
@@ -69,7 +71,8 @@ class _ProductDetailsState extends State<ProductDetails> {
     final updatedProduct = await Navigator.push<Product>(
       context,
       MaterialPageRoute<Product>(
-        builder: (context) => AddProduct(product: widget.product),
+        builder: (context) =>
+            AddProduct(product: widget.product, navigation: widget.navigation),
       ),
     );
     // Annuler renvoie null. mounted vérifie que les détails sont encore ouverts.
@@ -159,7 +162,7 @@ class _ProductDetailsState extends State<ProductDetails> {
         // L'interpolation insère le prix dans le texte.
         // toStringAsFixed(2) affiche deux décimales, par exemple 8.00 DT.
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
             color: colors.tertiary.withValues(alpha: 0.24),
             borderRadius: BorderRadius.circular(12),
@@ -175,12 +178,10 @@ class _ProductDetailsState extends State<ProductDetails> {
         const SizedBox(height: 18),
         Text(product.description, style: theme.textTheme.bodyLarge),
         const SizedBox(height: 20),
-        Card(
-          margin: EdgeInsets.zero,
-          color: colors.surface,
-          elevation: 1,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(12),
           ),
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -277,42 +278,20 @@ class _ProductDetailsState extends State<ProductDetails> {
 
   @override
   Widget build(BuildContext context) {
-    // Structure principale de la page et retour au catalogue.
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        return Row(
-          children: [
-            if (constraints.maxWidth >= 1180)
-              MarketSidebar(onProducts: () => Navigator.pop(context)),
-            Expanded(
-              child: Scaffold(
-                appBar: AppBar(
-                  // Navigator.pop retire la page de détails de la pile des écrans.
-                  // pop ferme cette page et affiche à nouveau le catalogue.
-                  leading: BackButton(onPressed: () => Navigator.pop(context)),
-                  title: const Text('Détails du produit'),
-                ),
-                // SafeArea garde le contenu à distance des zones système, comme une encoche.
-                body: SafeArea(
-                  // SingleChildScrollView permet de lire une longue description sur un petit écran.
-                  child: SingleChildScrollView(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1160),
-                        // Padding laisse de l'espace autour du contenu.
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: LayoutBuilder(builder: _buildLayout),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
+    // Le cadre commun affiche les raccourcis et le bouton de retour.
+    return MarketPage(
+      navigation: widget.navigation,
+      title: 'Détails du produit',
+      content: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1160),
+          // Padding laisse de l'espace autour du contenu.
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: LayoutBuilder(builder: _buildLayout),
+          ),
+        ),
+      ),
     );
   }
 
@@ -323,20 +302,30 @@ class _ProductDetailsState extends State<ProductDetails> {
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
-        child: AspectRatio(
-          aspectRatio: 4 / 3,
-          child: ProductImage(
-            imagePath: product.imagePath,
-            imageBytes: product.imageBytes,
-            width: double.infinity,
-            height: double.infinity,
-            fit: BoxFit.contain,
-            framed: true,
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: AspectRatio(
+              aspectRatio: 4 / 3,
+              child: ProductImage(
+                imagePath: product.imagePath,
+                imageBytes: product.imageBytes,
+                width: double.infinity,
+                height: double.infinity,
+                fit: BoxFit.contain,
+                framed: true,
+              ),
+            ),
           ),
         ),
       ),
     );
-    final information = _buildInformation(context);
+    final information = Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: _buildInformation(context),
+      ),
+    );
 
     // Sur écran large, Row place la photo à gauche des informations.
     if (constraints.maxWidth >= 640) {

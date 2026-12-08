@@ -1,45 +1,174 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:agri_market/main.dart';
 import 'package:agri_market/models/product.dart';
 import 'package:agri_market/screens/add_product.dart';
 import 'package:agri_market/screens/product_details.dart';
+import 'package:agri_market/services/catalog_storage.dart';
 import 'package:agri_market/widgets/product_card.dart';
 
 Future<void> _tapCard(WidgetTester tester, Finder card) async {
   // On laisse passer le délai qui distingue le toucher simple du double toucher.
+  await tester.ensureVisible(card);
+  await tester.pumpAndSettle();
   await tester.tap(card);
   await tester.pump(kDoubleTapTimeout);
   await tester.pumpAndSettle();
 }
 
+Finder get _productFields => find.byWidgetPredicate(
+  (widget) => widget is TextField && widget.decoration?.labelText != null,
+);
+
+Future<void> _pumpApp(WidgetTester tester) async {
+  await tester.pumpWidget(const MyApp());
+  await tester.pumpAndSettle();
+}
+
+Future<void> _restartApp(WidgetTester tester) async {
+  // On recrée l'application et le cache des préférences, sans vider la plateforme.
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pumpAndSettle();
+  SharedPreferences.resetStatic();
+  await _pumpApp(tester);
+}
+
 void main() {
-  testWidgets('Le catalogue affiche les trois produits', (tester) async {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('Le catalogue affiche les huit produits', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(const MyApp());
+    await _pumpApp(tester);
 
     // Le catalogue est visible dès le démarrage.
     expect(find.text('AgriMarket'), findsOneWidget);
-    expect(find.byType(ProductCard), findsNWidgets(3));
-    expect(find.text('Tomatoes'), findsOneWidget);
+    expect(find.byType(ProductCard), findsNWidgets(8));
+    expect((await CatalogStorage().load())!.products, hasLength(8));
+    expect(find.text('Tomates'), findsOneWidget);
     expect(find.text('Olives'), findsOneWidget);
     expect(find.text('Oranges'), findsOneWidget);
     expect(find.text('3.50 DT'), findsOneWidget);
-    expect(find.text('Légumes'), findsOneWidget);
-    expect(find.text('Disponible'), findsNWidgets(2));
-    expect(find.text('Indisponible'), findsOneWidget);
-    // Les trois produits du catalogue ont chacun une photo locale.
-    final images = tester.widgetList<Image>(find.byType(Image));
+    expect(find.text('Légumes'), findsNWidgets(5));
+    expect(find.text('Disponible'), findsNWidgets(6));
+    expect(find.text('Indisponible'), findsNWidgets(2));
+    // Les huit cartes affichent chacune une photo locale.
+    final images = tester.widgetList<Image>(
+      find.descendant(
+        of: find.byType(ProductCard),
+        matching: find.byType(Image),
+      ),
+    );
     expect(images.map((image) => (image.image as AssetImage).assetName), [
-      'assets/images/tomatoes.jpg',
-      'assets/images/olives.jpg',
-      'assets/images/oranges.jpg',
+      'assets/images/reference-tomatoes.jpg',
+      'assets/images/reference-olives.jpg',
+      'assets/images/reference-oranges.jpg',
+      'assets/images/reference-potatoes.jpg',
+      'assets/images/reference-carrots.jpg',
+      'assets/images/reference-apples.jpg',
+      'assets/images/reference-onions.jpg',
+      'assets/images/reference-cucumbers.jpg',
     ]);
+  });
+
+  testWidgets('Une photo importée survit au redémarrage et à la modification', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = (await tester.runAsync(
+      () => rootBundle.load('assets/images/reference-olives.jpg'),
+    ))!;
+    final bytes = file.buffer.asUint8List(
+      file.offsetInBytes,
+      file.lengthInBytes,
+    );
+    final product = Product(
+      name: 'Photo importée',
+      price: 8,
+      description: 'Olives vertes.',
+      category: 'Épicerie',
+      imagePath: '',
+      imageBytes: bytes,
+      isAvailable: true,
+      location: 'Sfax',
+    );
+    await CatalogStorage().save(CatalogData([product], {product}));
+    final preferences = await SharedPreferences.getInstance();
+    final rows = jsonDecode(preferences.getString(CatalogStorage.key)!) as List;
+    expect(rows.single['imageBytes'], base64Encode(bytes));
+
+    await _pumpApp(tester);
+    await _tapCard(tester, find.text('Photo importée'));
+    expect(tester.widget<Image>(find.byType(Image)).image, isA<MemoryImage>());
+    await tester.tap(find.text('Modifier'));
+    await tester.pumpAndSettle();
+    await tester.enterText(_productFields.first, 'Photo conservée');
+    await tester.tap(find.text('Enregistrer'));
+    await tester.pumpAndSettle();
+    await _restartApp(tester);
+    await _tapCard(tester, find.text('Photo conservée'));
+
+    final reopened = tester
+        .widget<ProductDetails>(find.byType(ProductDetails))
+        .product;
+    expect(reopened.imageBytes, orderedEquals(bytes));
+    expect(find.byTooltip('Retirer des favoris'), findsOneWidget);
+  });
+
+  testWidgets('Supprimer le dernier produit conserve un catalogue vide', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final product = Product(
+      name: 'Dernier produit',
+      price: 2,
+      description: 'Produit de test.',
+      category: 'Légumes',
+      imagePath: '',
+      isAvailable: true,
+      location: 'Tunis',
+    );
+    await CatalogStorage().save(CatalogData([product], {}));
+    await _pumpApp(tester);
+
+    await _tapCard(tester, find.byTooltip('Supprimer Dernier produit'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Supprimer'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _restartApp(tester);
+
+    expect(find.byType(ProductCard), findsNothing);
+    expect(find.text('Tous (0)'), findsOneWidget);
+    final saved = await CatalogStorage().load();
+    expect(saved, isNotNull);
+    expect(saved!.products, isEmpty);
+  });
+
+  testWidgets('Une sauvegarde illisible reste intacte', (tester) async {
+    const invalid = '{JSON incomplet';
+    SharedPreferences.setMockInitialValues({CatalogStorage.key: invalid});
+    await _pumpApp(tester);
+
+    expect(find.byType(ProductCard), findsNothing);
+    expect(
+      find.text('Impossible de lire la sauvegarde locale.'),
+      findsOneWidget,
+    );
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getString(CatalogStorage.key), invalid);
   });
 
   testWidgets(
@@ -47,7 +176,7 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(const MyApp());
+      await _pumpApp(tester);
       final olives = find.text('Olives');
       final heart = find.byIcon(Icons.favorite);
 
@@ -75,7 +204,7 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(1280, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(const MyApp());
+    await _pumpApp(tester);
     final olives = find.text('Olives');
 
     await tester.longPress(olives);
@@ -123,7 +252,7 @@ void main() {
 
     await tester.binding.setSurfaceSize(const Size(1280, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(const MyApp());
+    await _pumpApp(tester);
     await _tapCard(tester, find.text('Oranges'));
 
     final maps = find.text('Voir sur Google Maps');
@@ -147,25 +276,25 @@ void main() {
   ) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(1280, 900));
-    await tester.pumpWidget(const MyApp());
+    await _pumpApp(tester);
     final grid = find.byType(GridView);
     int columns() =>
         (tester.widget<GridView>(grid).gridDelegate
                 as SliverGridDelegateWithFixedCrossAxisCount)
             .crossAxisCount;
-    expect(columns(), 3);
+    expect(columns(), 4);
 
     // La catégorie et la disponibilité recalculent les compteurs.
     await tester.tap(find.byType(DropdownButton<String>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Fruits').last);
     await tester.pumpAndSettle();
-    expect(find.text('Tous (1)'), findsOneWidget);
-    expect(find.byType(ProductCard), findsOneWidget);
+    expect(find.text('Tous (2)'), findsOneWidget);
+    expect(find.byType(ProductCard), findsNWidgets(2));
     await tester.tap(find.text('Indisponibles (0)'));
     await tester.pumpAndSettle();
     expect(find.byType(ProductCard), findsNothing);
-    await tester.tap(find.text('Tous (1)'));
+    await tester.tap(find.text('Tous (2)'));
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), 'sfax');
@@ -181,6 +310,11 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(390, 900));
     await tester.pumpAndSettle();
     expect(columns(), 1);
+    expect(tester.takeException(), isNull);
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    await tester.pumpAndSettle();
+    expect(columns(), 4);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Un favori reste associé au produit après modification', (
@@ -188,26 +322,29 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(1280, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(const MyApp());
+    await _pumpApp(tester);
 
     await _tapCard(tester, find.text('Olives'));
     await tester.tap(find.byTooltip('Ajouter aux favoris'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Retirer des favoris'), findsOneWidget);
-    await tester.tap(find.byType(BackButton));
-    await tester.pumpAndSettle();
+    await _restartApp(tester);
 
     await tester.tap(find.text('Favoris'));
     await tester.pumpAndSettle();
     expect(find.byType(ProductCard), findsOneWidget);
     await _tapCard(tester, find.byTooltip('Modifier Olives'));
     expect(find.byType(AddProduct), findsOneWidget);
-    await tester.enterText(find.byType(TextField).first, 'Olives vertes');
+    await tester.enterText(_productFields.first, 'Olives vertes');
     await tester.tap(find.text('Enregistrer'));
     await tester.pumpAndSettle();
     expect(find.byType(AddProduct), findsNothing);
     expect(find.byType(ProductCard), findsOneWidget);
     expect(find.text('Olives vertes'), findsOneWidget);
+    await _restartApp(tester);
+    await tester.tap(find.text('Favoris'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProductCard), findsOneWidget);
 
     await _tapCard(tester, find.byTooltip('Supprimer Olives vertes'));
     await tester.tap(
@@ -223,7 +360,7 @@ void main() {
   testWidgets('Modifier un produit conserve sa photo locale', (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(const MyApp());
+    await _pumpApp(tester);
 
     await _tapCard(tester, find.text('Olives'));
     await tester.tap(find.text('Modifier'));
@@ -231,8 +368,25 @@ void main() {
 
     // L'aperçu du formulaire reprend la photo des olives.
     final preview = tester.widget<Image>(find.byType(Image));
-    expect((preview.image as AssetImage).assetName, 'assets/images/olives.jpg');
-    await tester.enterText(find.byType(TextField).first, 'Olives vertes');
+    expect(
+      (preview.image as AssetImage).assetName,
+      'assets/images/reference-olives.jpg',
+    );
+    final photo = find.byType(Image);
+    final name = _productFields.first;
+    expect(tester.getTopRight(photo).dx, lessThan(tester.getTopLeft(name).dx));
+
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getBottomLeft(photo).dy,
+      lessThan(tester.getTopLeft(name).dy),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.binding.setSurfaceSize(const Size(800, 1100));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(_productFields.first, 'Olives vertes');
     await tester.tap(find.text('Enregistrer'));
     await tester.pumpAndSettle();
 
@@ -241,7 +395,7 @@ void main() {
     final detailsImage = tester.widget<Image>(find.byType(Image));
     expect(
       (detailsImage.image as AssetImage).assetName,
-      'assets/images/olives.jpg',
+      'assets/images/reference-olives.jpg',
     );
   });
 
@@ -250,7 +404,7 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(800, 1100));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(const MyApp());
+      await _pumpApp(tester);
       await _tapCard(tester, find.text('Olives'));
       await tester.tap(find.text('Modifier'));
       await tester.pumpAndSettle();
@@ -330,7 +484,7 @@ void main() {
   ) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(390, 800));
-    await tester.pumpWidget(const MyApp());
+    await _pumpApp(tester);
     await tester.ensureVisible(find.text('Olives'));
     await tester.pumpAndSettle();
     await _tapCard(tester, find.text('Olives'));
@@ -354,7 +508,7 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(800, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(const MyApp());
+    await _pumpApp(tester);
 
     // Touchez les olives et attendez la fin de la transition.
     await _tapCard(tester, find.text('Olives'));
@@ -371,7 +525,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(ProductDetails), findsNothing);
-    expect(find.byType(ProductCard), findsNWidgets(3));
+    expect(find.byType(ProductCard), findsNWidgets(8));
   });
 
   testWidgets(
@@ -379,18 +533,18 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(800, 1100));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(const MyApp());
+      await _pumpApp(tester);
 
       // Annuler un ajout ne modifie pas le catalogue.
       await tester.tap(find.byTooltip('Ajouter un produit'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Annuler'));
       await tester.pumpAndSettle();
-      expect(find.byType(ProductCard), findsNWidgets(3));
+      expect(find.byType(ProductCard), findsNWidgets(8));
 
       await tester.tap(find.byTooltip('Ajouter un produit'));
       await tester.pumpAndSettle();
-      final fields = find.byType(TextField);
+      final fields = _productFields;
       final save = find.text('Enregistrer');
 
       // Les champs requis et les prix invalides empêchent l'enregistrement.
@@ -417,9 +571,10 @@ void main() {
       await tester.tap(save);
       await tester.pumpAndSettle();
       expect(find.text('Produit ajouté.'), findsOneWidget);
-      expect(find.byType(ProductCard), findsNWidgets(4));
+      expect(find.byType(ProductCard), findsNWidgets(9));
 
-      // La modification retrouve les valeurs saisies à la création.
+      // La modification retrouve les valeurs enregistrées avant le redémarrage.
+      await _restartApp(tester);
       await _tapCard(tester, find.text('Dattes'));
       // Le produit créé sans photo affiche l'espace réservé dans ses détails.
       expect(find.text('Aucune photo'), findsOneWidget);
@@ -452,9 +607,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Produit modifié.'), findsOneWidget);
       expect(find.text('Dattes'), findsNothing);
-      expect(find.byType(ProductCard), findsNWidgets(4));
+      expect(find.byType(ProductCard), findsNWidgets(9));
 
       // La suppression attend la confirmation avant de retirer le produit.
+      await _restartApp(tester);
       await _tapCard(tester, find.text('Dattes Deglet Nour'));
       await tester.tap(find.text('Supprimer'));
       await tester.pumpAndSettle();
@@ -472,8 +628,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Produit supprimé.'), findsOneWidget);
+      await _restartApp(tester);
       expect(find.text('Dattes Deglet Nour'), findsNothing);
-      expect(find.byType(ProductCard), findsNWidgets(3));
+      expect(find.byType(ProductCard), findsNWidgets(8));
     },
   );
 }

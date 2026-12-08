@@ -1,7 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/product.dart';
-import '../widgets/market_sidebar.dart';
+import '../services/catalog_storage.dart';
+import '../widgets/market_page.dart';
 import '../widgets/product_card.dart';
 import 'add_product.dart';
 import 'product_details.dart';
@@ -18,14 +19,14 @@ class CatalogScreen extends StatefulWidget {
 }
 
 class _CatalogScreenState extends State<CatalogScreen> {
-  // Liste des produits du catalogue.
-  final List<Product> _products = [
+  // Ces produits servent uniquement lorsqu'aucune sauvegarde n'existe.
+  List<Product> _defaultProducts() => [
     Product(
-      name: 'Tomatoes',
+      name: 'Tomates',
       price: 3.50,
       description: 'Tomates fraîches.',
       category: 'Légumes',
-      imagePath: 'assets/images/tomatoes.jpg',
+      imagePath: 'assets/images/reference-tomatoes.jpg',
       isAvailable: true,
       location: 'Nabeul',
     ),
@@ -34,7 +35,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
       price: 8.00,
       description: 'Olives vertes.',
       category: 'Épicerie',
-      imagePath: 'assets/images/olives.jpg',
+      imagePath: 'assets/images/reference-olives.jpg',
       isAvailable: false,
       location: 'Sfax',
     ),
@@ -43,28 +44,159 @@ class _CatalogScreenState extends State<CatalogScreen> {
       price: 4.25,
       description: 'Oranges de saison.',
       category: 'Fruits',
-      imagePath: 'assets/images/oranges.jpg',
+      imagePath: 'assets/images/reference-oranges.jpg',
       isAvailable: true,
       location: 'Béni Khalled',
     ),
+    Product(
+      name: 'Pommes de terre',
+      price: 2.20,
+      description: 'Pommes de terre de saison.',
+      category: 'Légumes',
+      imagePath: 'assets/images/reference-potatoes.jpg',
+      isAvailable: true,
+      location: 'Kairouan',
+    ),
+    Product(
+      name: 'Carottes',
+      price: 2.90,
+      description: 'Carottes fraîches.',
+      category: 'Légumes',
+      imagePath: 'assets/images/reference-carrots.jpg',
+      isAvailable: true,
+      location: 'Menzel Bouzelfa',
+    ),
+    Product(
+      name: 'Pommes',
+      price: 5.00,
+      description: 'Pommes rouges.',
+      category: 'Fruits',
+      imagePath: 'assets/images/reference-apples.jpg',
+      isAvailable: true,
+      location: 'Zaghouan',
+    ),
+    Product(
+      name: 'Oignons',
+      price: 1.80,
+      description: 'Oignons rouges.',
+      category: 'Légumes',
+      imagePath: 'assets/images/reference-onions.jpg',
+      isAvailable: false,
+      location: 'Sfax',
+    ),
+    Product(
+      name: 'Concombres',
+      price: 3.00,
+      description: 'Concombres frais.',
+      category: 'Légumes',
+      imagePath: 'assets/images/reference-cucumbers.jpg',
+      isAvailable: true,
+      location: 'Nabeul',
+    ),
   ];
 
+  final List<Product> _products = [];
   final Set<Product> _favorites = {};
-  String _query = '';
-  String _category = '';
+  final _storage = CatalogStorage();
+  late final Future<void> _initialLoad;
+  Future<void> _pendingSave = Future<void>.value();
+  bool _isLoaded = false;
+  bool _canSave = false;
+  final _search = TextEditingController();
+  final _category = ValueNotifier<String>('');
+  bool _listView = false;
   bool? _available;
   bool _showFavorites = false;
 
+  @override
+  void initState() {
+    super.initState();
+    _search.addListener(_refreshFilters);
+    _category.addListener(_refreshFilters);
+    _initialLoad = _restoreCatalogue();
+  }
+
+  Future<void> _restoreCatalogue() async {
+    try {
+      final saved = await _storage.load();
+      if (!mounted) return;
+      setState(() {
+        _products.addAll(saved?.products ?? _defaultProducts());
+        _favorites.addAll(saved?.favorites ?? const <Product>{});
+        _canSave = true;
+        _isLoaded = true;
+      });
+      if (saved == null) _saveCatalogue();
+    } catch (_) {
+      if (!mounted) return;
+      // Une lecture en échec ne permet pas de remplacer une sauvegarde existante.
+      setState(() => _isLoaded = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _showMessage('Impossible de lire la sauvegarde locale.');
+        }
+      });
+    }
+  }
+
+  void _saveCatalogue() {
+    if (!_canSave) {
+      _showMessage('Enregistrement local indisponible.');
+      return;
+    }
+    // Chaque écriture reçoit une copie et attend la fin de la précédente.
+    final snapshot = CatalogData(List.of(_products), Set.of(_favorites));
+    _pendingSave = _pendingSave.then((_) async {
+      try {
+        await _storage.save(snapshot);
+      } catch (_) {
+        if (mounted) _showMessage('Impossible d’enregistrer les changements.');
+      }
+    });
+  }
+
+  void _refreshFilters() => setState(() {});
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _category.dispose();
+    super.dispose();
+  }
+
+  MarketNavigation get _navigation => MarketNavigation(
+    onProducts: () => _showCatalog(favorites: false),
+    onAdd: () {
+      Navigator.popUntil(context, (route) => route.isFirst);
+      _addProduct();
+    },
+    onFavorites: () => _showCatalog(favorites: true),
+    showFavorites: _showFavorites,
+    toolbar: MarketToolbar(
+      search: _search,
+      category: _category,
+      categories: _products.map((product) => product.category).toSet(),
+    ),
+  );
+
+  void _showCatalog({required bool favorites}) {
+    Navigator.popUntil(context, (route) => route.isFirst);
+    setState(() => _showFavorites = favorites);
+  }
+
   Future<void> _addProduct() async {
+    await _initialLoad;
+    if (!mounted) return;
     // Un formulaire sans produit permet de saisir un nouveau produit.
     final product = await Navigator.push<Product>(
       context,
-      MaterialPageRoute<Product>(builder: (context) => const AddProduct()),
+      MaterialPageRoute<Product>(builder: (context) => AddProduct(navigation: _navigation)),
     );
     // Annuler renvoie null et laisse le catalogue intact.
     if (!mounted || product == null) return;
     setState(() => _products.add(product));
     _showMessage('Produit ajouté.');
+    _saveCatalogue();
   }
 
   Future<void> _openProduct(Product product) async {
@@ -77,6 +209,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
         // On passe le même objet Product aux détails.
         builder: (context) => ProductDetails(
           product: product,
+          navigation: _navigation,
           isFavorite: _favorites.contains(product),
           onFavoriteChanged: (favorite) => _setFavorite(product, favorite),
         ),
@@ -96,12 +229,13 @@ class _CatalogScreenState extends State<CatalogScreen> {
         _favorites.remove(product);
       }
     });
+    _saveCatalogue();
   }
 
   void _toggleCardFavorite(Product product) {
     final favorite = !_favorites.contains(product);
-    _setFavorite(product, favorite);
     _showMessage(favorite ? 'Ajouté aux favoris.' : 'Retiré des favoris.');
+    _setFavorite(product, favorite);
   }
 
   Future<void> _showProductActions(Product product) async {
@@ -141,7 +275,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
     final updated = await Navigator.push<Product>(
       context,
       MaterialPageRoute<Product>(
-        builder: (context) => AddProduct(product: product),
+        builder: (context) => AddProduct(product: product, navigation: _navigation),
       ),
     );
     if (!mounted || updated == null) return;
@@ -169,6 +303,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
       }
     });
     _showMessage(updated == null ? 'Produit supprimé.' : 'Produit modifié.');
+    _saveCatalogue();
   }
 
   void _showMessage(String message) {
@@ -178,209 +313,54 @@ class _CatalogScreenState extends State<CatalogScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Widget _sidebar(BuildContext context, {required bool inDrawer}) {
-    void closeDrawer() {
-      if (inDrawer) Navigator.pop(context);
-    }
-
-    return MarketSidebar(
-      showFavorites: _showFavorites,
-      onProducts: () {
-        closeDrawer();
-        setState(() => _showFavorites = false);
-      },
-      onAdd: () {
-        closeDrawer();
-        _addProduct();
-      },
-      onFavorites: () {
-        closeDrawer();
-        setState(() => _showFavorites = true);
-      },
-    );
-  }
-
-  Widget _welcome(BuildContext context) {
-    final theme = Theme.of(context);
-    // Le dégradé garde le texte lisible devant la photo du paysage agricole.
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
-      child: Stack(
-        children: [
-          const Positioned.fill(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: FractionallySizedBox(
-                widthFactor: 0.72,
-                heightFactor: 1,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    image: DecorationImage(
-                      image: AssetImage('assets/images/field.jpg'),
-                      fit: BoxFit.cover,
-                      alignment: Alignment(0, 0.12),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 23),
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                colors: [
-                  Color(0xFFF8FAF5),
-                  Color(0xFFF8FAF5),
-                  Color(0x3DF8FAF5),
-                ],
-                stops: [0, 0.45, 1],
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Bienvenue sur AgriMarket',
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    color: theme.colorScheme.secondary,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                const Text('La marketplace des produits agricoles locaux'),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _catalogue(BuildContext context, double width) {
-    final theme = Theme.of(context);
-    final columns = width >= 1000
-        ? 3
-        : width >= 590
-        ? 2
-        : 1;
-    final categories = _products.map((product) => product.category).toSet();
-    if (_category.isNotEmpty) categories.add(_category);
-    final query = _query.trim().toLowerCase();
+    if (!_isLoaded) return const SizedBox.shrink();
+    // Le nombre de colonnes dépend de l'espace restant après le menu.
+    final columns = _listView ? 1 : width >= 900 ? 4 : width >= 690 ? 2 : width >= 520 ? 2 : 1;
+    final query = _search.text.trim().toLowerCase();
+    final category = _category.value;
 
-    // Les compteurs suivent la recherche, la catégorie et la vue des favoris.
+    // Les compteurs reflètent la recherche et les filtres du catalogue réel.
     final matches = _products.where((product) {
       final text = '${product.name} ${product.description} ${product.location}'
           .toLowerCase();
       return (!_showFavorites || _favorites.contains(product)) &&
-          (_category.isEmpty || product.category == _category) &&
+          (category.isEmpty || product.category == category) &&
           text.contains(query);
     }).toList();
-    final availableCount = matches
-        .where((product) => product.isAvailable)
-        .length;
-    final visible = matches
-        .where(
-          (product) => _available == null || product.isAvailable == _available,
-        )
-        .toList();
+    final availableCount = matches.where((product) => product.isAvailable).length;
+    final visible = matches.where(
+      (product) => _available == null || product.isAvailable == _available,
+    ).toList();
 
-    return ListView(
-      padding: EdgeInsets.fromLTRB(
-        width >= 590 ? 24 : 16,
-        16,
-        width >= 590 ? 24 : 16,
-        88,
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _welcome(context),
-        const SizedBox(height: 16),
-        // Wrap laisse les filtres passer à la ligne sur un écran étroit.
+        const SizedBox(height: 9),
+        if (_showFavorites)
+          Text('Produits favoris', style: Theme.of(context).textTheme.titleLarge),
         Wrap(
-          spacing: 12,
-          runSpacing: 10,
+          alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 10,
+          runSpacing: 5,
           children: [
-            SizedBox(
-              width: width >= 590 ? 260 : double.infinity,
-              child: SearchBar(
-                hintText: 'Rechercher un produit…',
-                leading: const Icon(Icons.search),
-                onChanged: (value) => setState(() => _query = value),
-                elevation: const WidgetStatePropertyAll(0),
-                backgroundColor: const WidgetStatePropertyAll(Colors.white),
-                shape: WidgetStatePropertyAll(
-                  RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    side: const BorderSide(color: Color(0xFFDDE6DA)),
-                  ),
-                ),
-                constraints: const BoxConstraints(minHeight: 46),
-              ),
-            ),
-            Container(
-              constraints: const BoxConstraints(maxWidth: 240),
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xFFDDE6DA)),
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: _category,
-                  isExpanded: true,
-                  icon: const Icon(Icons.expand_more),
-                  onChanged: (value) {
-                    if (value != null) setState(() => _category = value);
-                  },
-                  items: [
-                    const DropdownMenuItem(
-                      value: '',
-                      child: Row(
-                        children: [
-                          Icon(Icons.filter_alt_outlined, size: 18),
-                          SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              'Toutes les catégories',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    for (final category in categories)
-                      DropdownMenuItem(
-                        value: category,
-                        child: Text(category, overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                ),
-              ),
-            ),
             Wrap(
-              spacing: 6,
+              spacing: 7,
               runSpacing: 4,
               children: [
                 _availabilityChip('Tous (${matches.length})', null),
                 _availabilityChip('Disponibles ($availableCount)', true),
-                _availabilityChip(
-                  'Indisponibles (${matches.length - availableCount})',
-                  false,
-                ),
+                _availabilityChip('Indisponibles (${matches.length - availableCount})', false),
               ],
             ),
+            _viewControls(context),
           ],
         ),
-        const SizedBox(height: 18),
-        if (_showFavorites) ...[
-          Text('Favoris', style: theme.textTheme.titleLarge),
-          const SizedBox(height: 12),
-        ],
+        const SizedBox(height: 10),
         if (visible.isEmpty)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 40),
+            padding: const EdgeInsets.symmetric(vertical: 36),
             child: Center(
               child: Text(
                 _showFavorites && _favorites.isEmpty
@@ -390,33 +370,59 @@ class _CatalogScreenState extends State<CatalogScreen> {
             ),
           )
         else
-          // Construction dynamique des cartes de produits.
+          // La grille et la liste utilisent les mêmes actions et la même carte.
           GridView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,
-              crossAxisSpacing: 14,
-              mainAxisSpacing: 14,
-              mainAxisExtent: 320,
+              crossAxisSpacing: 11,
+              mainAxisSpacing: 10,
+              mainAxisExtent: (_listView ? 114 : 164) + MediaQuery.textScalerOf(context).scale(17),
             ),
             itemCount: visible.length,
             itemBuilder: (context, index) {
-              // On lit le produit à cet index pour le transmettre à sa carte.
               final product = visible[index];
               return ProductCard(
                 product: product,
+                listLayout: _listView,
                 isFavorite: _favorites.contains(product),
-                // La carte déclenche cette action quand on la touche.
                 onTap: () => _openProduct(product),
                 onDoubleTap: () => _toggleCardFavorite(product),
                 onLongPress: () => _showProductActions(product),
+                onFavorite: () => _toggleCardFavorite(product),
                 onEdit: () => _editProduct(product),
                 onDelete: () => _deleteProduct(product),
               );
             },
           ),
       ],
+    );
+  }
+
+  Widget _viewControls(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      shape: const StadiumBorder(side: BorderSide(color: Color(0xFFE8ECE7))),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final list in [false, true])
+            IconButton(
+              tooltip: list ? 'Vue liste' : 'Vue grille',
+              isSelected: _listView == list,
+              onPressed: () => setState(() => _listView = list),
+              icon: Icon(list ? Icons.format_list_bulleted : Icons.grid_view_rounded),
+              iconSize: 19,
+              visualDensity: VisualDensity.compact,
+              style: IconButton.styleFrom(
+                shape: const StadiumBorder(),
+                backgroundColor: _listView == list ? colors.primary : Colors.white,
+                foregroundColor: _listView == list ? Colors.white : colors.onSurface,
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -427,53 +433,32 @@ class _CatalogScreenState extends State<CatalogScreen> {
       label: Text(label),
       selected: selected,
       showCheckmark: false,
+      shape: const StadiumBorder(),
+      side: const BorderSide(color: Color(0xFFE8ECE7)),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       selectedColor: colors.primary,
       backgroundColor: colors.surface,
       labelStyle: TextStyle(
-        color: selected ? Colors.white : colors.secondary,
-        fontWeight: FontWeight.w700,
+        color: selected ? Colors.white : colors.onSurface,
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
       ),
       onSelected: (_) => setState(() => _available = value),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
-    // Structure principale de la page.
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final showSidebar = constraints.maxWidth >= 960;
-        return Scaffold(
-          appBar: showSidebar ? null : AppBar(title: const Text('AgriMarket')),
-          drawer: showSidebar
-              ? null
-              : Drawer(
-                  width: MarketSidebar.width,
-                  child: Builder(
-                    builder: (context) => _sidebar(context, inDrawer: true),
-                  ),
-                ),
-          // Le bouton flottant ouvre le formulaire d'ajout.
-          floatingActionButton: FloatingActionButton(
-            onPressed: _addProduct,
-            tooltip: 'Ajouter un produit',
-            child: const Icon(Icons.add),
-          ),
-          body: SafeArea(
-            child: Row(
-              children: [
-                if (showSidebar) _sidebar(context, inDrawer: false),
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, content) =>
-                        _catalogue(context, content.maxWidth),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => MarketPage(
+    navigation: _navigation,
+    floatingActionButton: FloatingActionButton.small(
+      onPressed: _addProduct,
+      tooltip: 'Ajouter un produit',
+      child: const Icon(Icons.add),
+    ),
+    content: LayoutBuilder(
+      builder: (context, bounds) => _catalogue(context, bounds.maxWidth),
+    ),
+  );
 }

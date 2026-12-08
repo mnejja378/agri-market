@@ -56,3 +56,22 @@ app.*.map.json
 /jdk-*/
 /flutter/
 /android-sdk/
+
+# Local Git Sync switch and machine secrets
+/.vscode/.git-sync-enabled
+.env
+.env.*
+.envrc
+.npmrc
+.netrc
+.pypirc
+.git-credentials
+*.jks
+*.keystore
+*.pem
+*.key
+*.pfx
+*.p12
+key.properties
+google-services.json
+GoogleService-Info.plist
